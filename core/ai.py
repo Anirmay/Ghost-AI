@@ -5,19 +5,42 @@ import google.generativeai as genai
 from core.config import load_config, load_memory, append_to_memory
 
 DEFAULT_PREFERRED_MODELS = [
+    "models/gemini-flash-lite-latest",
     "models/gemini-flash-latest",
+    "models/gemini-3.8-flash",
+    "models/gemini-3.7-flash",
     "models/gemini-3.6-flash",
     "models/gemini-3.5-flash",
-    "models/gemini-flash-lite-latest",
-    "models/gemini-2.5-flash-lite",
-    "models/gemini-2.0-flash",
-    "models/gemini-2.5-flash",
     "models/gemini-pro-latest",
+    "models/gemma-4-26b-a4b-it",
 ]
 
 class GeminiClient:
     def __init__(self):
         self.history = []  # List of tuples: (role, text)
+
+    def _format_api_error(self, err_str: str) -> str:
+        """Formats raw API errors into clean, informative, user-friendly markdown."""
+        err_lower = err_str.lower()
+        if "429" in err_lower or "resource_exhausted" in err_lower or "quota" in err_lower:
+            return (
+                "⚠️ **Gemini Free Quota Limit Reached (429):**\n\n"
+                "You have reached the temporary rate limit or daily quota for this API key.\n\n"
+                "💡 *Instant Solution:* Open **Settings (⚙)** and switch to another free Google Account API key "
+                "for an immediate fresh 1,500 daily requests!"
+            )
+        elif "400" in err_lower or "403" in err_lower or "api_key_invalid" in err_lower or "permission" in err_lower:
+            return (
+                "⚠️ **API Key Authentication Error:**\n\n"
+                "Your Gemini API Key was rejected by Google AI Studio.\n\n"
+                "Please verify that your key is active and correctly pasted in **Settings (⚙)**."
+            )
+        elif "deadline" in err_lower or "timeout" in err_lower or "connection" in err_lower:
+            return (
+                "⚠️ **Connection Timeout:**\n\n"
+                "Unable to connect to Gemini AI servers. Please check your internet connection."
+            )
+        return f"❌ **Error querying Gemini API:**\n\n{err_str}\n\n*Please verify your API key and connection in Settings.*"
 
     def _fetch_available_models(self, api_key: str) -> list:
         """Query ModelService.ListModels to get available model ids (short names) that support generateContent.
@@ -356,26 +379,49 @@ class GeminiClient:
         contents = self._get_sanitized_history_contents(question)
 
         # 5. Execute Gemini request using the official client.
-        available_models = self._fetch_available_models(api_key)
-        candidate_models = self._pick_candidate_models(DEFAULT_PREFERRED_MODELS, available_models)
-
         genai.configure(api_key=api_key)
         last_err = ""
-        for model_name in candidate_models:
+        
+        # Fast path: try preferred high-speed models directly
+        for model_name in DEFAULT_PREFERRED_MODELS:
             try:
                 model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
-                response = model.generate_content(contents, generation_config={"temperature": 0.2})
+                response = model.generate_content(
+                    contents, 
+                    generation_config={"temperature": 0.2, "max_output_tokens": 1200}
+                )
                 answer = self._extract_response_text(response)
+                if answer:
+                    self.history.append(("user", question))
+                    self.history.append(("model", answer))
+                    if len(self.history) > 30:
+                        self.history = self.history[-30:]
+                    return answer
             except Exception as e:
                 last_err = f"Model {model_name} failed: {e}"
                 continue
 
-            if answer:
-                self.history.append(("user", question))
-                self.history.append(("model", answer))
-                if len(self.history) > 30:
-                    self.history = self.history[-30:]
-                return answer
+        # Fallback path: query available model catalogue only if all default models failed
+        if "429" not in last_err and "quota" not in last_err.lower():
+            available_models = self._fetch_available_models(api_key)
+            fallback_models = [m for m in available_models if m not in DEFAULT_PREFERRED_MODELS]
+            for model_name in fallback_models:
+                try:
+                    model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
+                    response = model.generate_content(
+                        contents,
+                        generation_config={"temperature": 0.2, "max_output_tokens": 1200}
+                    )
+                    answer = self._extract_response_text(response)
+                    if answer:
+                        self.history.append(("user", question))
+                        self.history.append(("model", answer))
+                        if len(self.history) > 30:
+                            self.history = self.history[-30:]
+                        return answer
+                except Exception as e:
+                    last_err = f"Model {model_name} failed: {e}"
+                    continue
 
         if self._is_aptitude_question(question):
             local = self._solve_aptitude_locally(question)
@@ -386,7 +432,7 @@ class GeminiClient:
         if code_local:
             return code_local
 
-        return f"❌ **Error querying Gemini API!**\n\nDetails: {last_err}\n\n*Please verify your API key or internet connection.*"
+        return self._format_api_error(last_err)
 
     def ask_image(self, image_bytes: bytes, prompt_text: str = "") -> str:
         """
@@ -426,15 +472,15 @@ class GeminiClient:
 
         user_prompt = prompt_text if prompt_text.strip() else "Analyze this image snippet and provide the direct, concise final answer or solution."
 
-        available_models = self._fetch_available_models(api_key)
-        candidate_models = self._pick_candidate_models(DEFAULT_PREFERRED_MODELS, available_models)
-
         genai.configure(api_key=api_key)
         last_err = ""
-        for model_name in candidate_models:
+        for model_name in DEFAULT_PREFERRED_MODELS:
             try:
                 model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
-                response = model.generate_content([pil_img, user_prompt], generation_config={"temperature": 0.2})
+                response = model.generate_content(
+                    [pil_img, user_prompt], 
+                    generation_config={"temperature": 0.2, "max_output_tokens": 1200}
+                )
                 answer = self._extract_response_text(response)
                 if answer:
                     self.history.append(("user", f"[Screen Snippet Image] {user_prompt}"))
@@ -446,7 +492,26 @@ class GeminiClient:
                 last_err = f"Model {model_name} failed: {e}"
                 continue
 
-        return f"❌ **Error processing image snippet!**\n\nDetails: {last_err}"
+        # Fallback to query available models if needed
+        if "429" not in last_err and "quota" not in last_err.lower():
+            available_models = self._fetch_available_models(api_key)
+            fallback_models = [m for m in available_models if m not in DEFAULT_PREFERRED_MODELS]
+            for model_name in fallback_models:
+                try:
+                    model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
+                    response = model.generate_content([pil_img, user_prompt], generation_config={"temperature": 0.2, "max_output_tokens": 1200})
+                    answer = self._extract_response_text(response)
+                    if answer:
+                        self.history.append(("user", f"[Screen Snippet Image] {user_prompt}"))
+                        self.history.append(("model", answer))
+                        if len(self.history) > 30:
+                            self.history = self.history[-30:]
+                        return answer
+                except Exception as e:
+                    last_err = f"Model {model_name} failed: {e}"
+                    continue
+
+        return self._format_api_error(last_err)
 
     def ask_autopilot(self, snippet: str) -> str:
         """
@@ -479,18 +544,15 @@ class GeminiClient:
         
         prompt = f"Analyze the following conversation snippet:\n\"{snippet}\""
         
-        available_models = self._fetch_available_models(api_key)
-        candidate_models = self._pick_candidate_models(DEFAULT_PREFERRED_MODELS, available_models)
-
         genai.configure(api_key=api_key)
         last_err = ""
-        for model_name in candidate_models:
+        for model_name in DEFAULT_PREFERRED_MODELS:
             try:
                 model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
                 response = model.generate_content([{
                     "role": "user",
                     "parts": [{"text": prompt}]
-                }], generation_config={"temperature": 0.1})
+                }], generation_config={"temperature": 0.1, "max_output_tokens": 800})
                 answer = self._extract_response_text(response)
                 if answer:
                     return answer.strip()
@@ -547,15 +609,15 @@ class GeminiClient:
         # Build conversation history for context
         contents = self._get_sanitized_history_contents(f"Transcription: \"{question}\"")
 
-        available_models = self._fetch_available_models(api_key)
-        candidate_models = self._pick_candidate_models(DEFAULT_PREFERRED_MODELS, available_models)
-
         genai.configure(api_key=api_key)
         last_err = ""
-        for model_name in candidate_models:
+        for model_name in DEFAULT_PREFERRED_MODELS:
             try:
                 model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
-                response = model.generate_content(contents, generation_config={"temperature": 0.15})
+                response = model.generate_content(
+                    contents, 
+                    generation_config={"temperature": 0.15, "max_output_tokens": 350}
+                )
                 answer = self._extract_response_text(response)
                 if answer:
                     self.history.append(("user", question))
@@ -567,6 +629,25 @@ class GeminiClient:
                 last_err = str(e)
                 continue
 
+        # Fallback to query available models if needed
+        if "429" not in last_err and "quota" not in last_err.lower():
+            available_models = self._fetch_available_models(api_key)
+            fallback_models = [m for m in available_models if m not in DEFAULT_PREFERRED_MODELS]
+            for model_name in fallback_models:
+                try:
+                    model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
+                    response = model.generate_content(contents, generation_config={"temperature": 0.15, "max_output_tokens": 350})
+                    answer = self._extract_response_text(response)
+                    if answer:
+                        self.history.append(("user", question))
+                        self.history.append(("model", answer))
+                        if len(self.history) > 30:
+                            self.history = self.history[-30:]
+                        return answer.strip()
+                except Exception as e:
+                    last_err = str(e)
+                    continue
+
         if self._is_aptitude_question(question):
             local = self._solve_aptitude_locally(question)
             if local:
@@ -575,4 +656,61 @@ class GeminiClient:
         if code_local:
             return code_local
 
-        return f"❌ **API Error:** {last_err}"
+        return self._format_api_error(last_err)
+
+    def ask_interview_audio(self, audio_bytes: bytes) -> str:
+        """Direct multimodal audio interview copilot fallback.
+        
+        Listens to the audio clip directly, extracts the question, and returns
+        a concise bulleted answer in a single fast round-trip.
+        """
+        config = load_config()
+        api_key = config.get("api_key", "").strip()
+        if not api_key:
+            return "⚠️ **Gemini API Key Missing:** Please add your key in Settings (⚙)."
+
+        memory_content = load_memory()
+        system_instruction = (
+            "You are an expert technical interview copilot operating in live interview mode.\n"
+            "Your job is to listen to the audio stream of the interviewer or candidate.\n\n"
+            "RULES:\n"
+            "1. If the audio is completely silent or pure background noise without speech, reply STRICTLY with '[IGNORE]'.\n"
+            "2. If ANY interview question, discussion topic, or query is spoken, identify it and format your reply EXACTLY like this:\n"
+            "**Interviewer Question / Topic:** <Transcribed question or topic>\n\n"
+            "**Answer:**\n"
+            "* <Point 1: Core direct answer>\n"
+            "* <Point 2: Key technical mechanism or trade-off>\n"
+            "* <Point 3: Best practice or brief code example if needed>\n\n"
+            "3. Keep the answer under 90 words. Never use conversational filler like 'Sure' or 'Great question'.\n\n"
+            "Candidate's Knowledge Base / Resume Context:\n"
+            "--------------------------------------------------\n"
+            f"{memory_content}\n"
+            "--------------------------------------------------\n"
+        )
+
+        genai.configure(api_key=api_key)
+        contents = [
+            {"mime_type": "audio/wav", "data": audio_bytes},
+            "Listen to this audio clip and answer according to the interview copilot instructions."
+        ]
+
+        last_err = ""
+        for model_name in DEFAULT_PREFERRED_MODELS:
+            try:
+                model = genai.GenerativeModel(model_name, system_instruction=system_instruction)
+                response = model.generate_content(
+                    contents,
+                    generation_config={"temperature": 0.15, "max_output_tokens": 350}
+                )
+                answer = self._extract_response_text(response)
+                if answer:
+                    if "[IGNORE]" not in answer:
+                        self.history.append(("model", answer))
+                        if len(self.history) > 30:
+                            self.history = self.history[-30:]
+                    return answer.strip()
+            except Exception as e:
+                last_err = str(e)
+                continue
+
+        return self._format_api_error(last_err)

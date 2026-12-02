@@ -76,16 +76,38 @@ class SettingsDialog(QDialog):
         link_label.setObjectName("help_label")
         config_layout.addWidget(link_label)
         
-        # Hotkey Configuration
-        hotkey_label = QLabel("Voice Global Hotkey:", self)
-        hotkey_label.setObjectName("field_label")
-        config_layout.addWidget(hotkey_label)
-        
+        # Hotkey Configuration Section
+        hotkeys_group = QLabel("Global Hotkeys Configuration:", self)
+        hotkeys_group.setObjectName("field_label")
+        config_layout.addWidget(hotkeys_group)
+
+        # Voice hotkey
+        hk_grid = QtWidgets.QGridLayout()
+        hk_grid.setSpacing(6)
+
+        hk_grid.addWidget(QLabel("Voice Assistant:", self), 0, 0)
         self.hotkey_input = QLineEdit(self)
         self.hotkey_input.setPlaceholderText("e.g. ctrl+shift+s")
-        config_layout.addWidget(self.hotkey_input)
-        
-        hotkey_help = QLabel("Default is 'ctrl+shift+s'. Use lowercase '+' delimited keys.", self)
+        hk_grid.addWidget(self.hotkey_input, 0, 1)
+
+        hk_grid.addWidget(QLabel("Show / Hide Overlay:", self), 1, 0)
+        self.hotkey_toggle_input = QLineEdit(self)
+        self.hotkey_toggle_input.setPlaceholderText("e.g. ctrl+shift+h")
+        hk_grid.addWidget(self.hotkey_toggle_input, 1, 1)
+
+        hk_grid.addWidget(QLabel("Screen Region Snip:", self), 2, 0)
+        self.hotkey_snip_input = QLineEdit(self)
+        self.hotkey_snip_input.setPlaceholderText("e.g. ctrl+shift+x")
+        hk_grid.addWidget(self.hotkey_snip_input, 2, 1)
+
+        hk_grid.addWidget(QLabel("Stealth / Click-Through:", self), 3, 0)
+        self.hotkey_stealth_input = QLineEdit(self)
+        self.hotkey_stealth_input.setPlaceholderText("e.g. ctrl+shift+c")
+        hk_grid.addWidget(self.hotkey_stealth_input, 3, 1)
+
+        config_layout.addLayout(hk_grid)
+
+        hotkey_help = QLabel("Format: 'ctrl+shift+key'. Supported modifiers: ctrl, alt, shift, win.", self)
         hotkey_help.setObjectName("small_help")
         config_layout.addWidget(hotkey_help)
         
@@ -279,6 +301,9 @@ class SettingsDialog(QDialog):
         """Loads configuration and memory text into GUI widgets."""
         self.api_input.setText(self.config.get("api_key", ""))
         self.hotkey_input.setText(self.config.get("hotkey", "ctrl+shift+s"))
+        self.hotkey_toggle_input.setText(self.config.get("hotkey_toggle", "ctrl+shift+h"))
+        self.hotkey_snip_input.setText(self.config.get("hotkey_snip", "ctrl+shift+x"))
+        self.hotkey_stealth_input.setText(self.config.get("hotkey_stealth", "ctrl+shift+c"))
         
         opacity_percent = int(self.config.get("opacity", 0.9) * 100)
         self.opacity_slider.setValue(opacity_percent)
@@ -308,6 +333,9 @@ class SettingsDialog(QDialog):
         # 1. Update config model
         self.config["api_key"] = self.api_input.text().strip()
         self.config["hotkey"] = self.hotkey_input.text().strip().lower()
+        self.config["hotkey_toggle"] = self.hotkey_toggle_input.text().strip().lower()
+        self.config["hotkey_snip"] = self.hotkey_snip_input.text().strip().lower()
+        self.config["hotkey_stealth"] = self.hotkey_stealth_input.text().strip().lower()
         self.config["opacity"] = self.opacity_slider.value() / 100.0
         
         # Save config

@@ -1,4 +1,4 @@
-# 👻 GhostAI — Invisible Desktop Assistant & Stealth Meeting Copilot
+so # 👻 GhostAI — Invisible Desktop Assistant & Stealth Meeting Copilot
 
 [![Python Version](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![UI Framework](https://img.shields.io/badge/UI-PyQt6-brightgreen.svg)](https://www.riverbankcomputing.com/software/pyqt/)
@@ -106,15 +106,27 @@ You can compile **GhostAI** into a single-file executable (`GhostAI.exe`) with P
 
 ---
 
-## ⚙️ Configuration & Controls
+## ⚙️ Configuration & Global Shortcuts
 
-| Action / Setting | Description / Default |
-| :--- | :--- |
-| **Global Voice Hotkey** | Press `Ctrl + Shift + S` to trigger voice query listening |
-| **Settings Panel** | Click the **⚙ (Gear)** icon on the overlay or tray to open Settings |
-| **API Key Entry** | Paste your Gemini API Key in Settings |
-| **Opacity Slider** | Adjust window transparency in real time (10% to 100%) |
-| **Memory Editor** | Edit `memory.txt` directly from the Settings dialog |
+| Action / Shortcut | Default Key | Description |
+| :--- | :--- | :--- |
+| **Voice Assistant** | `Ctrl + Shift + S` | Toggle voice recording and instant Gemini answer |
+| **Show / Hide Overlay** | `Ctrl + Shift + H` | Summon or dismiss GhostAI overlay over any desktop application |
+| **Screen Region Snip** | `Ctrl + Shift + X` | Snip any diagram, code block, or math problem under your cursor |
+| **Stealth / Click-Through** | `Ctrl + Shift + C` | Toggle mouse click-through transparency mode |
+| **Settings Panel** | `⚙ Button / Tray` | Configure API keys, customize shortcuts, opacity, and memory base |
+| **Local Knowledge Base** | `💾 Memory Editor` | Edit private facts and cheat sheets directly from the Settings dialog |
+
+---
+
+## 🖥️ Universal Application Compatibility
+
+GhostAI is engineered for seamless operation alongside normal desktop applications, IDEs, productivity tools, and browsers:
+- **Per-Monitor High-DPI V2 Scaling**: Crystal-sharp vectors and UI scaling across mixed 100%, 125%, 150%, and 4K displays.
+- **Multi-Monitor Cursor Tracking**: Screen region snipper automatically identifies the active monitor based on cursor location.
+- **Focus Preservation (`SW_SHOWNOACTIVATE`)**: Summoning and using GhostAI does not interrupt your active keyboard typing in IDEs or browsers.
+- **Display Boundary Safety**: Auto-clamps window coordinates so the overlay is never lost or orphaned when monitors are disconnected.
+- **Security & Permissions Compliant**: Operates through standard Windows user-mode APIs and respects application security policies and restrictions.
 
 ---
 

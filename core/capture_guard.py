@@ -1,45 +1,65 @@
+import logging
 import ctypes
 from ctypes import wintypes
+
+logger = logging.getLogger("GhostAI.CaptureGuard")
 
 WDA_NONE = 0x00000000
 WDA_MONITOR = 0x00000001
 WDA_EXCLUDEFROMCAPTURE = 0x00000011  # 17 (Win10 version 2004+)
 
-def protect_window(hwnd: int) -> bool:
+def get_protection_status(hwnd: int) -> tuple[bool, str]:
     """
-    Applies display affinity to prevent window from being captured in screen shares/recordings.
-    It returns True if successful, False otherwise.
+    Applies display affinity to prevent window from being captured in screen shares/recordings,
+    while respecting Windows security APIs and user/policy permissions.
+    
+    Returns:
+        (success: bool, status_description: str)
     """
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         
-        # Check if SetWindowDisplayAffinity exists in user32.dll
         if not hasattr(user32, "SetWindowDisplayAffinity"):
-            print("[-] SetWindowDisplayAffinity is not supported on this platform.")
-            return False
+            msg = "SetWindowDisplayAffinity is not supported on this platform version."
+            logger.info("[-] " + msg)
+            return False, msg
             
         user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, wintypes.DWORD]
         user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
         
-        # Try applying WDA_EXCLUDEFROMCAPTURE (17) which completely hides the window in captures
         hwnd_ptr = ctypes.c_void_p(hwnd)
+        # Try applying WDA_EXCLUDEFROMCAPTURE (17)
         success = user32.SetWindowDisplayAffinity(hwnd_ptr, WDA_EXCLUDEFROMCAPTURE)
         if success:
-            print("[+] Successfully set display affinity to WDA_EXCLUDEFROMCAPTURE (17)")
-            return True
+            msg = "Window display affinity set to WDA_EXCLUDEFROMCAPTURE."
+            logger.info("[+] " + msg)
+            return True, msg
             
-        # Fallback to WDA_MONITOR (1) if WDA_EXCLUDEFROMCAPTURE fails
-        error_code = ctypes.get_last_error()
-        print(f"[-] WDA_EXCLUDEFROMCAPTURE failed with error code: {error_code}. Trying WDA_MONITOR...")
+        err = ctypes.get_last_error()
+        logger.info(f"[-] WDA_EXCLUDEFROMCAPTURE failed with error {err}. Attempting fallback to WDA_MONITOR...")
         
+        # Fallback to WDA_MONITOR (1)
         success = user32.SetWindowDisplayAffinity(hwnd_ptr, WDA_MONITOR)
         if success:
-            print("[+] Successfully set display affinity to WDA_MONITOR (1)")
-            return True
+            msg = "Window display affinity set to WDA_MONITOR."
+            logger.info("[+] " + msg)
+            return True, msg
             
-        error_code = ctypes.get_last_error()
-        print(f"[-] Failed to set any display protection. Error code: {error_code}")
-        return False
+        err = ctypes.get_last_error()
+        if err == 5:
+            msg = "Display protection restricted by current security policy or active environment."
+        else:
+            msg = f"Display protection unavailable (Win32 Error: {err}). Operating in standard mode."
+        logger.warning(f"[-] {msg}")
+        return False, msg
     except Exception as e:
-        print(f"[-] Exception during protect_window: {e}")
-        return False
+        msg = f"Exception configuring display affinity: {e}"
+        logger.error(f"[-] {msg}")
+        return False, msg
+
+def protect_window(hwnd: int) -> bool:
+    """
+    Backward-compatible wrapper returning boolean success.
+    """
+    success, _ = get_protection_status(hwnd)
+    return success

@@ -10,9 +10,10 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QPoint, QTimer, pyqtSignal
 from PyQt6.QtGui import QPainter, QColor, QRadialGradient, QBrush, QPen
 
-from core.capture_guard import protect_window
+from core.capture_guard import protect_window, get_protection_status
 from core.config import load_config, save_config
 from core.click_copy import GlobalClickCopyWorker
+from core.cursor_guard import CursorStealthController
 
 # Windows native global hotkey API bindings
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -20,6 +21,23 @@ user32.RegisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.UINT, 
 user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+user32.SetWindowPos.restype = wintypes.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+
+GetWindowLongPtr = getattr(user32, "GetWindowLongPtrW", getattr(user32, "GetWindowLongW"))
+GetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int]
+GetWindowLongPtr.restype = ctypes.c_ssize_t
+
+SetWindowLongPtr = getattr(user32, "SetWindowLongPtrW", getattr(user32, "SetWindowLongW"))
+SetWindowLongPtr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+SetWindowLongPtr.restype = ctypes.c_ssize_t
+
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
 
 def markdown_to_html(md_text: str) -> str:
     """
@@ -187,6 +205,102 @@ class PulsingMicButton(QPushButton):
         painter.drawLine(int(cx - 4), int(cy + 11), int(cx + 4), int(cy + 11))
 
 
+class PulsingEarphoneButton(QPushButton):
+    """
+    A custom button designed for manual Earphone / Meeting audio hearing.
+    Breathes cyber-purple/violet when idle, pulses bright golden-amber matching
+    incoming meeting audio levels when recording.
+    """
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(36, 36)
+        self.volume = 0.0
+        self.is_recording = False
+        
+        self.pulse_val = 0.0
+        self.pulse_dir = 1
+        
+        self.anim_timer = QTimer(self)
+        self.anim_timer.timeout.connect(self.update_animation)
+        self.anim_timer.start(30)
+        self.setCursor(QtGui.QCursor(Qt.CursorShape.ArrowCursor))
+        self.setToolTip("🎧 Earphone Hearing (Click to start hearing, click again to stop & answer)")
+
+    def set_recording(self, recording: bool):
+        self.is_recording = recording
+        self.update()
+
+    def set_volume(self, volume: float):
+        import math
+        if math.isnan(volume) or math.isinf(volume):
+            self.volume = 0.0
+        else:
+            self.volume = max(0.0, min(1.0, volume))
+        self.update()
+
+    def update_animation(self):
+        if not self.is_recording:
+            self.pulse_val += 0.025 * self.pulse_dir
+            if self.pulse_val >= 1.0:
+                self.pulse_val = 1.0
+                self.pulse_dir = -1
+            elif self.pulse_val <= 0.0:
+                self.pulse_val = 0.0
+                self.pulse_dir = 1
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        
+        w = self.width()
+        h = self.height()
+        cx, cy = w / 2, h / 2
+        
+        if self.is_recording:
+            # Active hearing: radiant golden-amber pulse matching meeting audio
+            outer_r = 16 + (self.volume * 16)
+            inner_r = 14
+            glow_col = QColor(245, 158, 11, int(170 - (self.volume * 50)))
+            core_col = QColor(245, 158, 11)
+        else:
+            # Idle: mysterious neon purple/violet breathing glow
+            outer_r = 14 + (self.pulse_val * 4)
+            inner_r = 12
+            glow_col = QColor(168, 85, 247, int(70 + (self.pulse_val * 80)))
+            core_col = QColor(147, 51, 234)
+            
+        # Draw outer halo
+        radial_grad = QRadialGradient(cx, cy, outer_r)
+        radial_grad.setColorAt(0.0, glow_col)
+        radial_grad.setColorAt(0.65, QColor(glow_col.red(), glow_col.green(), glow_col.blue(), int(glow_col.alpha() * 0.35)))
+        radial_grad.setColorAt(1.0, QColor(glow_col.red(), glow_col.green(), glow_col.blue(), 0))
+        
+        painter.setBrush(QBrush(radial_grad))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(int(cx - outer_r), int(cy - outer_r), int(outer_r * 2), int(outer_r * 2))
+        
+        # Solid core
+        painter.setBrush(QBrush(core_col))
+        painter.drawEllipse(int(cx - inner_r), int(cy - inner_r), int(inner_r * 2), int(inner_r * 2))
+        
+        # Dynamic white/neon border ring
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        pen_col = QColor(255, 255, 255, 230) if self.is_recording else QColor(216, 180, 254, 220)
+        painter.setPen(QPen(pen_col, 1.5))
+        painter.drawEllipse(int(cx - inner_r), int(cy - inner_r), int(inner_r * 2), int(inner_r * 2))
+        
+        # Draw Headphones Vector Icon:
+        # 1. Headband arc over top
+        painter.setPen(QPen(QColor(255, 255, 255), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawArc(int(cx - 7), int(cy - 8), 14, 12, 0 * 16, 180 * 16)
+        # 2. Left earcup pill
+        painter.setBrush(QBrush(QColor(255, 255, 255)))
+        painter.drawRoundedRect(int(cx - 8), int(cy - 3), 3, 7, 1.5, 1.5)
+        # 3. Right earcup pill
+        painter.drawRoundedRect(int(cx + 5), int(cy - 3), 3, 7, 1.5, 1.5)
+
+
 class ElegantSizeGrip(QSizeGrip):
     """Custom size grip that draws a modern glowing cyan corner indicator.
     Cursor is forced to ArrowCursor — QSizeGrip normally overrides this
@@ -231,6 +345,7 @@ class GhostOverlay(QWidget):
     settings_requested = pyqtSignal()
     clear_requested = pyqtSignal()
     mic_clicked = pyqtSignal()
+    listen_clicked = pyqtSignal()
     autopilot_clicked = pyqtSignal()
     interview_clicked = pyqtSignal()
     snip_clicked = pyqtSignal()
@@ -239,6 +354,7 @@ class GhostOverlay(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.drag_position = QPoint()
+        self._last_external_hwnd = None
         
         # Window attributes for complete custom design
         self.setWindowFlags(
@@ -250,17 +366,66 @@ class GhostOverlay(QWidget):
         
         # Load user configuration
         self.config = load_config()
+        self.cursor_controller = CursorStealthController(self)
         
         # UI Elements setup
         self.init_ui()
         self.apply_theme()
         
-        # Window positioning
-        self.resize(self.config.get("width", 450), self.config.get("height", 400))
+        # Window positioning & minimum size constraints
+        self.setMinimumSize(375, 240)
+        self.resize(max(320, self.config.get("width", 450)), max(240, self.config.get("height", 400)))
         self.move(self.config.get("x", 100), self.config.get("y", 100))
+        self.clamp_to_screens()
         self.setWindowOpacity(self.config.get("opacity", 0.9))
         self.set_click_through(self.config.get("click_through", False))
         self.set_click_copy(self.config.get("click_copy", False))
+        self.set_stealth_focus(self.config.get("stealth_focus", False))
+
+    def clamp_to_screens(self):
+        """Ensures the overlay window is safely within available desktop screen bounds."""
+        app = QtWidgets.QApplication.instance()
+        if not app:
+            return
+        screens = app.screens()
+        if not screens:
+            return
+
+        window_rect = QtCore.QRect(self.x(), self.y(), self.width(), self.height())
+        visible = any(s.availableGeometry().intersects(window_rect) for s in screens)
+        if not visible:
+            primary = app.primaryScreen() or screens[0]
+            avail = primary.availableGeometry()
+            safe_x = avail.x() + max(20, avail.width() - self.width() - 40)
+            safe_y = avail.y() + 60
+            self.move(safe_x, safe_y)
+            self.config["x"] = safe_x
+            self.config["y"] = safe_y
+        else:
+            # Prevent title bar from being dragged off the very top of all screens
+            for s in screens:
+                avail = s.availableGeometry()
+                if avail.intersects(window_rect):
+                    if self.y() < avail.top():
+                        self.move(self.x(), avail.top())
+                    break
+
+    def show_stealth(self, activate: bool = False):
+        """Shows the overlay without unnecessarily stealing keyboard focus from active apps."""
+        self.clamp_to_screens()
+        if activate:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        else:
+            self.show()
+            self.raise_()
+            try:
+                hwnd = int(self.winId())
+                # SWP_NOSIZE (0x0001) | SWP_NOMOVE (0x0002) | SWP_NOACTIVATE (0x0010) | SWP_SHOWWINDOW (0x0040)
+                user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0040)
+            except Exception:
+                pass
 
     def init_ui(self):
         # Base container widget to allow rounded border styling
@@ -278,7 +443,7 @@ class GhostOverlay(QWidget):
         
         # 1. Custom Title Bar Layout
         header_layout = QHBoxLayout()
-        header_layout.setSpacing(6)
+        header_layout.setSpacing(4)
         
         # Logo / Glow indicator
         self.logo_label = QLabel("👻", self)
@@ -291,6 +456,24 @@ class GhostOverlay(QWidget):
         header_layout.addWidget(self.title_label)
         header_layout.addStretch()
         
+        # 🖱️ Pause/Resume Screen-Shared Mouse Cursor Button
+        self.cursor_btn = QPushButton("🖱️", self)
+        self.cursor_btn.setFixedSize(24, 24)
+        self.cursor_btn.setCursor(QtGui.QCursor(Qt.CursorShape.ArrowCursor))
+        self.cursor_btn.setObjectName("cursor_btn")
+        self.cursor_btn.setToolTip("Pause/Resume Mouse Cursor for Screen Share (🖱️)")
+        self.cursor_btn.clicked.connect(self.toggle_cursor_pause)
+        header_layout.addWidget(self.cursor_btn)
+
+        # 🥷 Complete Stealth Mode Button (Zero App Switching Toggle)
+        self.stealth_btn = QPushButton("🥷", self)
+        self.stealth_btn.setFixedSize(24, 24)
+        self.stealth_btn.setCursor(QtGui.QCursor(Qt.CursorShape.ArrowCursor))
+        self.stealth_btn.setObjectName("stealth_btn")
+        self.stealth_btn.setToolTip("Complete Stealth Focus Neutrality: Zero App Switching (🥷)")
+        self.stealth_btn.clicked.connect(self.toggle_stealth_focus)
+        header_layout.addWidget(self.stealth_btn)
+
         # 📸 Screen Snipper Button
         self.snip_btn = QPushButton("📸", self)
         self.snip_btn.setFixedSize(24, 24)
@@ -395,11 +578,17 @@ class GhostOverlay(QWidget):
         self.input_field.returnPressed.connect(self.on_input_submitted)
         footer_layout.addWidget(self.input_field)
         
-        # Compact, high-tech voice button positioned to the side
+        # Compact, high-tech microphone voice button
         self.mic_btn = PulsingMicButton(self)
         self.mic_btn.setFixedSize(36, 36)
         self.mic_btn.clicked.connect(self.mic_clicked.emit)
         footer_layout.addWidget(self.mic_btn)
+
+        # Dedicated Earphone / Meeting Hearing Button (Push-to-Toggle)
+        self.listen_btn = PulsingEarphoneButton(self)
+        self.listen_btn.setFixedSize(36, 36)
+        self.listen_btn.clicked.connect(self.listen_clicked.emit)
+        footer_layout.addWidget(self.listen_btn)
         
         # Sleek, functional Size Grip — uses ElegantSizeGrip subclass so the
         # cursor stays as ArrowCursor even during resize (QSizeGrip overrides internally)
@@ -408,6 +597,16 @@ class GhostOverlay(QWidget):
         self.sizegrip.setCursor(QtGui.QCursor(Qt.CursorShape.ArrowCursor))
         footer_layout.addWidget(self.sizegrip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
 
+        # Set NoFocus on all toolbar buttons & text display so clicking them never steals keyboard focus
+        for btn in [
+            self.cursor_btn, self.stealth_btn, self.snip_btn, self.interview_btn, self.autopilot_btn,
+            self.click_copy_btn, self.lock_btn, self.clear_btn,
+            self.settings_btn, self.minimize_btn, self.mic_btn,
+            self.listen_btn, self.sizegrip, self.text_browser
+        ]:
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.input_field.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         
         container_layout.addLayout(footer_layout)
 
@@ -509,11 +708,84 @@ class GhostOverlay(QWidget):
             self.move(event.globalPosition().toPoint() - self.drag_position)
             event.accept()
             
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        try:
+            fg = user32.GetForegroundWindow()
+            if fg and fg != int(self.winId()):
+                self._last_external_hwnd = fg
+        except Exception:
+            pass
+
+    def _handle_mouse_activate(self, cursor_pos: QtCore.QPoint = None) -> int:
+        """
+        Determines the MA_* response for WM_MOUSEACTIVATE.
+        When stealth_focus is ON:
+          Returns 3 (MA_NOACTIVATE) to guarantee complete zero app switching.
+        When stealth_focus is OFF:
+          Returns 1 (MA_ACTIVATE) so keyboard typing and normal clicking works.
+        """
+        try:
+            fg = user32.GetForegroundWindow()
+            if fg and fg != int(self.winId()):
+                self._last_external_hwnd = fg
+
+            # If Complete Stealth Focus is ON -> 100% Non-Activating
+            if self.config.get("stealth_focus", False):
+                return 3  # MA_NOACTIVATE: Zero App Switching
+
+            # If Stealth is OFF -> Standard interaction, enable typing
+            if hasattr(self, "input_field") and self.input_field.isVisible():
+                field_rect = self.input_field.rect()
+                tl = self.input_field.mapToGlobal(field_rect.topLeft())
+                br = self.input_field.mapToGlobal(field_rect.bottomRight())
+                global_rect = QtCore.QRect(tl, br)
+
+                pos = cursor_pos if cursor_pos is not None else QtGui.QCursor.pos()
+                if global_rect.contains(pos):
+                    return 1  # MA_ACTIVATE: Allows typing in write box
+
+            return 1  # Standard activation when stealth is OFF
+        except Exception:
+            return 3 if self.config.get("stealth_focus", False) else 1
+
+    def nativeEvent(self, eventType, message):
+        """
+        Intercepts Windows OS-level WM_MOUSEACTIVATE to guarantee zero application
+        switching when clicking any button, scrolling, or dragging the overlay, while
+        permitting window activation for full keyboard typing only when the user
+        clicks inside the write box.
+        """
+        if eventType == b"windows_generic_MSG":
+            try:
+                addr = int(message) if not hasattr(message, "__int__") else message.__int__()
+                msg = wintypes.MSG.from_address(addr)
+                if msg.message == 0x0021:  # WM_MOUSEACTIVATE
+                    return True, self._handle_mouse_activate()
+            except Exception:
+                pass
+
+        return False, 0
+
     def mouseReleaseEvent(self, event):
         self.drag_position = QPoint()
         # Update memory state (will be saved to disk on closeEvent)
         self.config["x"] = self.x()
         self.config["y"] = self.y()
+
+        # If user clicked outside the input field while overlay had focus,
+        # cleanly yield foreground focus back to the target application
+        if hasattr(self, "input_field") and self.input_field.isVisible():
+            field_rect = self.input_field.rect()
+            tl = self.input_field.mapToGlobal(field_rect.topLeft())
+            br = self.input_field.mapToGlobal(field_rect.bottomRight())
+            if not QtCore.QRect(tl, br).contains(QtGui.QCursor.pos()):
+                self.input_field.clearFocus()
+                if getattr(self, "_last_external_hwnd", None):
+                    try:
+                        user32.SetForegroundWindow(self._last_external_hwnd)
+                    except Exception:
+                        pass
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -524,21 +796,23 @@ class GhostOverlay(QWidget):
     # ------------------ Stealth Exclude Display Affinity & Native Hotkeys ------------------
     def showEvent(self, event):
         try:
-            print("[*] showEvent triggered inside GhostOverlay!")
             super().showEvent(event)
-            print("[+] super().showEvent(event) completed successfully.")
-            
+            self.clamp_to_screens()
             hwnd = int(self.winId())
-            print(f"[*] Window handle acquired: {hwnd}")
-            
-            # Apply display protection from screen shares (Stealth Mode)
-            protected = protect_window(hwnd)
-            print(f"[*] protect_window result: {protected}")
+            # Screen capture guard (invisible to screenshot/screenshare tools)
+            success, msg = get_protection_status(hwnd)
+            # Reapply stealth focus state
+            self.set_stealth_focus(self.config.get("stealth_focus", False))
         except Exception as e:
-            print(f"[-] Error in overlay showEvent initialization: {e}")
-            traceback.print_exc() if "traceback" in globals() else None
+            pass
 
     def closeEvent(self, event):
+        # Always restore system mouse cursors cleanly on window close
+        try:
+            if hasattr(self, "cursor_controller") and self.cursor_controller:
+                self.cursor_controller.cleanup()
+        except Exception:
+            pass
         # Defer disk writes: Save final window geometry cleanly on exit
         try:
             self.config["x"] = self.x()
@@ -546,19 +820,43 @@ class GhostOverlay(QWidget):
             self.config["width"] = self.width()
             self.config["height"] = self.height()
             save_config(self.config)
-            print("[+] Configuration successfully saved on close.")
         except Exception as e:
-            print(f"[-] Failed to save configuration on close: {e}")
+            pass
             
         super().closeEvent(event)
-
-
 
     # ------------------ Interactive Features ------------------
     def set_status(self, text: str, color_hex: str = "#00ffcc"):
         """Displays status message below the display browser."""
         self.status_label.setText(text)
         self.status_label.setStyleSheet(f"color: {color_hex}; font-family: 'Consolas', monospace; font-size: 11px;")
+
+    def start_loading_status(self, base_text: str = "Generating answer"):
+        """Starts an animated stepped loading indicator in the status bar."""
+        if hasattr(self, "_loading_timer") and self._loading_timer.isActive():
+            self._loading_timer.stop()
+        self._loading_step = 0
+        self._loading_base = base_text
+        self._loading_timer = QTimer(self)
+        self._loading_timer.timeout.connect(self._step_loading_status)
+        self._loading_timer.start(350)
+        self._step_loading_status()
+
+    def _step_loading_status(self):
+        self._loading_step = (self._loading_step + 1) % 4
+        dots = "." * self._loading_step
+        self.set_status(f"⚡ {self._loading_base}{dots}", "#00ffcc")
+
+    def stop_loading_status(self, final_status: str = "Completed", color: str = "#00ffcc"):
+        """Stops the animated loading indicator and sets the final status message."""
+        if hasattr(self, "_loading_timer") and self._loading_timer.isActive():
+            self._loading_timer.stop()
+        self.set_status(final_status, color)
+
+    def show_temporary_warning(self, title: str, message: str, duration_ms: int = 5000):
+        """Displays an alert banner in the status line for blocked features or conflicts."""
+        self.set_status(f"⚠️ {title}: {message}", "#ffaa00")
+        QTimer.singleShot(duration_ms, lambda: self.set_status("GhostAI Ready", "#00ffcc"))
 
     def on_text_copied(self, copied_text: str):
         """Displays a brief status notification when text is clicked & copied from any webpage or box to clipboard."""
@@ -642,12 +940,112 @@ class GhostOverlay(QWidget):
         """Utility function called by buttons or key events."""
         self.set_click_through(not self.config.get("click_through", False))
 
+    def set_stealth_focus(self, active: bool):
+        """
+        Toggles Complete Stealth Focus Neutrality (Zero App Switching).
+        When ON:
+          - Applies WS_EX_NOACTIVATE to the window extended style.
+          - GhostAI is 100% non-activating to Windows OS: clicks on buttons or dragging
+            never steal foreground focus or switch windows away from Meet/Chrome/Zoom.
+          - Keyboard typing inside GhostAI is locked out.
+        When OFF:
+          - Clears WS_EX_NOACTIVATE from the window extended style.
+          - Window can accept keyboard focus so user can type freely in the write box.
+        """
+        self.config["stealth_focus"] = active
+        save_config(self.config)
+
+        try:
+            hwnd = int(self.winId()) if self.winId() else None
+            if hwnd:
+                curr_style = GetWindowLongPtr(hwnd, GWL_EXSTYLE)
+                if active:
+                    new_style = curr_style | WS_EX_NOACTIVATE
+                else:
+                    new_style = curr_style & ~WS_EX_NOACTIVATE
+
+                SetWindowLongPtr(hwnd, GWL_EXSTYLE, new_style)
+                # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        except Exception as e:
+            print(f"[-] Error applying stealth focus style: {e}")
+
+        if active:
+            # Yield focus back to external app if overlay currently has focus
+            if getattr(self, "_last_external_hwnd", None):
+                try:
+                    user32.SetForegroundWindow(self._last_external_hwnd)
+                except Exception:
+                    pass
+
+            if hasattr(self, "stealth_btn"):
+                self.stealth_btn.setStyleSheet(
+                    "color: #00ffaa; font-weight: bold; "
+                    "background-color: rgba(0, 255, 170, 0.22); "
+                    "border: 1px solid #00ffaa; border-radius: 4px;"
+                )
+                self.stealth_btn.setToolTip("Stealth Zero-Switch: ON (Zero App Switching. Click to disable & type on keyboard)")
+            if hasattr(self, "input_field"):
+                self.input_field.setEnabled(False)
+                self.input_field.setPlaceholderText("Stealth Mode ON (Keyboard Locked) — Click 🥷 to Type")
+            self.set_status("🥷 STEALTH ON: Zero App Switching (Keyboard Locked)", "#00ffaa")
+        else:
+            if hasattr(self, "stealth_btn"):
+                self.stealth_btn.setStyleSheet("")
+                self.stealth_btn.setToolTip("Stealth Zero-Switch: OFF (Click to enable Complete Stealth Zero App Switching)")
+            if hasattr(self, "input_field"):
+                self.input_field.setEnabled(True)
+                self.input_field.setPlaceholderText("Type a message and press Enter...")
+            self.set_status("⌨️ STEALTH OFF: Keyboard Typing Enabled", "#00f0ff")
+
+    def toggle_stealth_focus(self):
+        """Utility function called by stealth button."""
+        current = self.config.get("stealth_focus", False)
+        self.set_stealth_focus(not current)
+
+    def set_cursor_paused(self, paused: bool):
+        """
+        Pauses or resumes the mouse cursor on screen shares/recordings.
+        When paused: freezes a decoy cursor on screen shares while letting the user
+        move a private local cursor (excluded from capture) freely.
+        """
+        if paused:
+            self.cursor_controller.pause()
+            if hasattr(self, "cursor_btn"):
+                self.cursor_btn.setText("⏸️")
+                self.cursor_btn.setStyleSheet(
+                    "color: #fbbf24; font-weight: bold; "
+                    "background-color: rgba(251, 191, 36, 0.22); "
+                    "border: 1px solid #fbbf24; border-radius: 4px;"
+                )
+                self.cursor_btn.setToolTip("Cursor PAUSED for Screen Share (Click again to Resume)")
+            self.set_status("🖱️ CURSOR PAUSED: Hidden from Screen Share (Click ⏸️ to Resume)", "#fbbf24")
+        else:
+            self.cursor_controller.resume()
+            if hasattr(self, "cursor_btn"):
+                self.cursor_btn.setText("🖱️")
+                self.cursor_btn.setStyleSheet("")
+                self.cursor_btn.setToolTip("Pause/Resume Mouse Cursor for Screen Share (🖱️)")
+            self.set_status("🖱️ CURSOR RESUMED: Live Cursor Visible", "#00ffcc")
+
+    def toggle_cursor_pause(self):
+        """Toggles screen-share cursor freeze state."""
+        self.set_cursor_paused(not self.cursor_controller.is_paused)
+
     def on_input_submitted(self):
         """Handles user text input when Enter is pressed in the write box."""
         text = self.input_field.text().strip()
         if text:
             self.input_field.clear()
             self.text_submitted.emit(text)
+
+        # Stealth auto-yield: Yield focus back to the external application after pressing Enter
+        self.input_field.clearFocus()
+        if getattr(self, "_last_external_hwnd", None):
+            try:
+                user32.SetForegroundWindow(self._last_external_hwnd)
+            except Exception:
+                pass
 
     def add_chat_message(self, role: str, text: str):
         """Adds a chat message to the history and refreshes the display."""

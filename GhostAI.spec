@@ -42,6 +42,7 @@ hidden_imports = [
     'PIL',
     'PIL.Image',
     'core.snipper',
+    'core.cursor_guard',
 ] + pil_hiddenimports
 
 # Exclude every large package that GhostAI does NOT need
@@ -68,7 +69,7 @@ big_excludes = [
 a = Analysis(
     ['main.py'],
     pathex=['.'],
-    binaries=[],
+    binaries=pil_binaries,
     datas=datas,
     hiddenimports=hidden_imports,
     hookspath=[],

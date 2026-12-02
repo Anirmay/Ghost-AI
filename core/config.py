@@ -7,6 +7,9 @@ MEMORY_FILE = "memory.txt"
 DEFAULT_CONFIG = {
     "api_key": "",
     "hotkey": "ctrl+shift+s",
+    "hotkey_toggle": "ctrl+shift+h",
+    "hotkey_stealth": "ctrl+shift+c",
+    "hotkey_snip": "ctrl+shift+x",
     "opacity": 0.9,
     "theme": "neon_blue",
     "font_size": 12,
@@ -14,7 +17,9 @@ DEFAULT_CONFIG = {
     "height": 400,
     "x": 100,
     "y": 100,
-    "click_through": False
+    "click_through": False,
+    "click_copy": False,
+    "stealth_focus": False
 }
 
 def get_base_dir():
